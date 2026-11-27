@@ -231,6 +231,28 @@ struct StagingAllocation {
 };
 ```
 
+### UploadBatch
+
+```cpp
+// Buffer copies gathered between frames and recorded at the head of the next
+// frame's command buffer: one submission, no fence wait per copy.
+// SimpleRenderer owns one: renderer->uploadBatch() (RenderSurface; null on an
+// OffscreenSurface, which uploads through commandPool() instead)
+UploadBatch::create(device, frameSlots, chunkSize = 8MB) -> UploadBatchPtr
+
+copy(Buffer& dst, data, size, dstOffset = 0)  // data staged now; caller may reuse it
+retire(std::function<void()>)                 // runs once the recording frame is done
+empty() | pendingCopies() | pendingBytes() | stagingCapacity()
+record(cmd, frameSlot)    // outside a render pass; barriers either side
+reclaim(frameSlot)        // after the slot's fence wait: frees its staging, runs retirements
+submitNow(commandPool)    // no frame coming (minimized): submit and wait
+clear()                   // GPU idle only
+
+// Destinations must outlive the recording frame: retire them via retire() or
+// RenderSurface::deferDelete (which holds deletions while copies are pending).
+// Stage between frames, never while one is being recorded.
+```
+
 ### Image, ImageView, Sampler
 
 ```cpp
@@ -699,6 +721,7 @@ RawMesh::create(device)
     .indices(uint16_t* data, count)             // 16-bit (more efficient for <65K verts)
     .reserveCapacity(multiplier)                // For in-place updates
     .build(commandPool) -> RawMeshPtr
+    .build(uploadBatch) -> RawMeshPtr           // contents land before the next frame draws
 
 bind(cmd) | draw(cmd, instanceCount?)
 vertexBuffer() -> Buffer* | indexBuffer() -> Buffer*
@@ -709,6 +732,7 @@ attributeDescriptions() -> vector<VkVertexInputAttributeDescription>&
 // Dynamic update
 canUpdateInPlace(vertexCount, indexCount) -> bool
 update(commandPool, vertexData, vertexCount, indexData, indexCount)
+update(uploadBatch, vertexData, vertexCount, indexData, indexCount)  // outgrown buffers retired via the batch
 ```
 
 ### UniformBuffer\<T\>

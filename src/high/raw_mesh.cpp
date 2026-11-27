@@ -3,6 +3,7 @@
 #include "finevk/device/buffer.hpp"
 #include "finevk/device/command.hpp"
 #include "finevk/device/staging_pool.hpp"
+#include "finevk/device/upload_batch.hpp"
 #include "finevk/rendering/deletion_queue.hpp"
 #include "finevk/rendering/render_surface.hpp"
 #include "finevk/core/logging.hpp"
@@ -93,6 +94,43 @@ void RawMesh::uploadBuffers(CommandPool* commandPool,
     }
 }
 
+void RawMesh::uploadBuffers(UploadBatch* batch,
+                            const void* vertexData, VkDeviceSize vertexBytes,
+                            const void* indexData, VkDeviceSize indexBytes) {
+    if (vertexBytes > 0 && vertexData) {
+        batch->copy(*vertexBuffer_, vertexData, vertexBytes);
+    }
+    if (indexBytes > 0 && indexData) {
+        batch->copy(*indexBuffer_, indexData, indexBytes);
+    }
+}
+
+void RawMesh::reserveBytes(VkDeviceSize vertexBytes, VkDeviceSize indexBytes,
+                           const std::function<void(BufferPtr)>& retireOld) {
+    if (vertexBytes > vertexCapacity_) {
+        // Some headroom, so the next growth doesn't reallocate again
+        VkDeviceSize newCapacity = static_cast<VkDeviceSize>(vertexBytes * 1.5);
+        if (retireOld && vertexBuffer_) {
+            retireOld(std::move(vertexBuffer_));
+        }
+        vertexBuffer_ = Buffer::createVertexBuffer(device_, newCapacity);
+        vertexCapacity_ = newCapacity;
+        FINEVK_DEBUG(LogCategory::Core, "RawMesh: Reallocated vertex buffer to " +
+            std::to_string(newCapacity) + " bytes");
+    }
+
+    if (indexBytes > indexCapacity_) {
+        VkDeviceSize newCapacity = static_cast<VkDeviceSize>(indexBytes * 1.5);
+        if (retireOld && indexBuffer_) {
+            retireOld(std::move(indexBuffer_));
+        }
+        indexBuffer_ = Buffer::createIndexBuffer(device_, newCapacity);
+        indexCapacity_ = newCapacity;
+        FINEVK_DEBUG(LogCategory::Core, "RawMesh: Reallocated index buffer to " +
+            std::to_string(newCapacity) + " bytes");
+    }
+}
+
 void RawMesh::update(CommandPool* commandPool,
                      const void* vertexData, size_t vertexCount,
                      const void* indexData, size_t indexCount,
@@ -106,29 +144,11 @@ void RawMesh::update(CommandPool* commandPool,
     size_t indexSize = (indexType_ == VK_INDEX_TYPE_UINT16) ? sizeof(uint16_t) : sizeof(uint32_t);
     size_t indexBytes = indexCount * indexSize;
 
-    // Check if we need to reallocate
-    if (vertexBytes > vertexCapacity_) {
-        // Reallocate vertex buffer with some headroom
-        VkDeviceSize newCapacity = static_cast<VkDeviceSize>(vertexBytes * 1.5);
-        if (deletionQueue && vertexBuffer_) {
-            deletionQueue->push(std::move(vertexBuffer_));
-        }
-        vertexBuffer_ = Buffer::createVertexBuffer(device_, newCapacity);
-        vertexCapacity_ = newCapacity;
-        FINEVK_DEBUG(LogCategory::Core, "RawMesh: Reallocated vertex buffer to " +
-            std::to_string(newCapacity) + " bytes");
-    }
-
-    if (indexBytes > indexCapacity_) {
-        // Reallocate index buffer with some headroom
-        VkDeviceSize newCapacity = static_cast<VkDeviceSize>(indexBytes * 1.5);
-        if (deletionQueue && indexBuffer_) {
-            deletionQueue->push(std::move(indexBuffer_));
-        }
-        indexBuffer_ = Buffer::createIndexBuffer(device_, newCapacity);
-        indexCapacity_ = newCapacity;
-        FINEVK_DEBUG(LogCategory::Core, "RawMesh: Reallocated index buffer to " +
-            std::to_string(newCapacity) + " bytes");
+    if (deletionQueue) {
+        reserveBytes(vertexBytes, indexBytes,
+                     [deletionQueue](BufferPtr old) { deletionQueue->push(std::move(old)); });
+    } else {
+        reserveBytes(vertexBytes, indexBytes, {});
     }
 
     // Upload both buffers in a single command buffer submission
@@ -150,29 +170,33 @@ void RawMesh::update(RenderSurface* surface,
     size_t indexSize = (indexType_ == VK_INDEX_TYPE_UINT16) ? sizeof(uint16_t) : sizeof(uint32_t);
     size_t indexBytes = indexCount * indexSize;
 
-    if (vertexBytes > vertexCapacity_) {
-        VkDeviceSize newCapacity = static_cast<VkDeviceSize>(vertexBytes * 1.5);
-        if (vertexBuffer_) {
-            surface->deferDelete(std::move(vertexBuffer_));
-        }
-        vertexBuffer_ = Buffer::createVertexBuffer(device_, newCapacity);
-        vertexCapacity_ = newCapacity;
-        FINEVK_DEBUG(LogCategory::Core, "RawMesh: Reallocated vertex buffer to " +
-            std::to_string(newCapacity) + " bytes");
-    }
-
-    if (indexBytes > indexCapacity_) {
-        VkDeviceSize newCapacity = static_cast<VkDeviceSize>(indexBytes * 1.5);
-        if (indexBuffer_) {
-            surface->deferDelete(std::move(indexBuffer_));
-        }
-        indexBuffer_ = Buffer::createIndexBuffer(device_, newCapacity);
-        indexCapacity_ = newCapacity;
-        FINEVK_DEBUG(LogCategory::Core, "RawMesh: Reallocated index buffer to " +
-            std::to_string(newCapacity) + " bytes");
-    }
+    reserveBytes(vertexBytes, indexBytes,
+                 [surface](BufferPtr old) { surface->deferDelete(std::move(old)); });
 
     uploadBuffers(surface->commandPool(), vertexData, vertexBytes, indexData, indexBytes, stagingPool);
+
+    vertexCount_ = static_cast<uint32_t>(vertexCount);
+    indexCount_ = static_cast<uint32_t>(indexCount);
+}
+
+void RawMesh::update(UploadBatch* batch,
+                     const void* vertexData, size_t vertexCount,
+                     const void* indexData, size_t indexCount) {
+    if (!batch) {
+        throw std::runtime_error("UploadBatch required to update RawMesh");
+    }
+
+    size_t vertexBytes = vertexCount * vertexStride_;
+    size_t indexSize = (indexType_ == VK_INDEX_TYPE_UINT16) ? sizeof(uint16_t) : sizeof(uint32_t);
+    size_t indexBytes = indexCount * indexSize;
+
+    // A buffer outgrown may still be read by a frame in flight, or be the
+    // target of a copy not yet recorded
+    reserveBytes(vertexBytes, indexBytes, [batch](BufferPtr old) {
+        batch->retire([b = std::shared_ptr<Buffer>(old.release())]() mutable { b.reset(); });
+    });
+
+    uploadBuffers(batch, vertexData, vertexBytes, indexData, indexBytes);
 
     vertexCount_ = static_cast<uint32_t>(vertexCount);
     indexCount_ = static_cast<uint32_t>(indexCount);
@@ -221,6 +245,31 @@ RawMesh::Builder& RawMesh::Builder::reserveCapacity(float multiplier) {
 }
 
 RawMeshPtr RawMesh::Builder::build(CommandPool* commandPool, StagingPool* stagingPool) {
+    if (!commandPool) {
+        throw std::runtime_error("Command pool required to build RawMesh");
+    }
+    auto mesh = make();
+    mesh->uploadBuffers(commandPool, vertexData_, mesh->vertexCount_ * bindingDesc_.stride,
+                        indexData_, indexBytes(), stagingPool);
+    return mesh;
+}
+
+RawMeshPtr RawMesh::Builder::build(UploadBatch* batch) {
+    if (!batch) {
+        throw std::runtime_error("UploadBatch required to build RawMesh");
+    }
+    auto mesh = make();
+    mesh->uploadBuffers(batch, vertexData_, mesh->vertexCount_ * bindingDesc_.stride,
+                        indexData_, indexBytes());
+    return mesh;
+}
+
+VkDeviceSize RawMesh::Builder::indexBytes() const {
+    size_t indexSize = (indexType_ == VK_INDEX_TYPE_UINT16) ? sizeof(uint16_t) : sizeof(uint32_t);
+    return indexCount_ * indexSize;
+}
+
+RawMeshPtr RawMesh::Builder::make() {
     // Validate state
     if (!layoutSet_) {
         throw std::runtime_error("RawMesh::Builder::build() called without vertexLayout()");
@@ -231,24 +280,16 @@ RawMeshPtr RawMesh::Builder::build(CommandPool* commandPool, StagingPool* stagin
     if (!indexData_ || indexCount_ == 0) {
         throw std::runtime_error("RawMesh::Builder::build() called without index data");
     }
-    if (!commandPool) {
-        throw std::runtime_error("Command pool required to build RawMesh");
-    }
 
-    // Calculate sizes
-    size_t vertexBytes = vertexCount_ * bindingDesc_.stride;
-    size_t indexSize = (indexType_ == VK_INDEX_TYPE_UINT16) ? sizeof(uint16_t) : sizeof(uint32_t);
-    size_t indexBytes = indexCount_ * indexSize;
-
-    // Apply capacity multiplier
-    VkDeviceSize vertexCapacity = static_cast<VkDeviceSize>(vertexBytes * capacityMultiplier_);
-    VkDeviceSize indexCapacity = static_cast<VkDeviceSize>(indexBytes * capacityMultiplier_);
+    // Sizes, with the capacity multiplier applied
+    VkDeviceSize vertexCapacity = static_cast<VkDeviceSize>(
+        vertexCount_ * bindingDesc_.stride * capacityMultiplier_);
+    VkDeviceSize indexCapacity = static_cast<VkDeviceSize>(indexBytes() * capacityMultiplier_);
 
     // Create buffers
     auto vertexBuffer = Buffer::createVertexBuffer(device_, vertexCapacity);
     auto indexBuffer = Buffer::createIndexBuffer(device_, indexCapacity);
 
-    // Create mesh and upload both buffers in a single command submission
     auto mesh = RawMeshPtr(new RawMesh());
     mesh->device_ = device_;
     mesh->vertexBuffer_ = std::move(vertexBuffer);
@@ -261,8 +302,6 @@ RawMeshPtr RawMesh::Builder::build(CommandPool* commandPool, StagingPool* stagin
     mesh->indexCapacity_ = indexCapacity;
     mesh->bindingDesc_ = bindingDesc_;
     mesh->attrDescs_ = attrDescs_;
-
-    mesh->uploadBuffers(commandPool, vertexData_, vertexBytes, indexData_, indexBytes, stagingPool);
 
     FINEVK_DEBUG(LogCategory::Core, "Created RawMesh: " +
         std::to_string(vertexCount_) + " vertices, " +

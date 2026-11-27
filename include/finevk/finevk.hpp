@@ -19,6 +19,7 @@
 #include "finevk/device/buffer.hpp"
 #include "finevk/device/buffer_pool.hpp"
 #include "finevk/device/staging_pool.hpp"
+#include "finevk/device/upload_batch.hpp"
 #include "finevk/device/image.hpp"
 #include "finevk/device/sampler.hpp"
 #include "finevk/device/command.hpp"

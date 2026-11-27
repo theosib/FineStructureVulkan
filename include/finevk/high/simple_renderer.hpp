@@ -6,6 +6,7 @@
 #include "finevk/high/uniform_buffer.hpp"
 #include "finevk/rendering/render_surface.hpp"
 #include "finevk/rendering/deletion_queue.hpp"
+#include "finevk/device/upload_batch.hpp"
 
 #include <vulkan/vulkan.h>
 #include <glm/glm.hpp>
@@ -161,14 +162,20 @@ public:
     uint32_t currentFrame() const override;
     void deferDelete(std::function<void()> deleter) override;
 
+    UploadBatch* uploadBatch() const override { return uploadBatch_.get(); }
+
     // Template overloads (hide base class — same implementation)
     template<typename T>
     void deferDelete(std::unique_ptr<T> resource) {
-        if (deletionQueue_) deletionQueue_->push(std::move(resource));
+        if (resource) {
+            deferDelete([r = std::shared_ptr<T>(resource.release())]() mutable { r.reset(); });
+        }
     }
     template<typename T>
     void deferDelete(std::shared_ptr<T> resource) {
-        if (deletionQueue_) deletionQueue_->push(std::move(resource));
+        if (resource) {
+            deferDelete([r = std::move(resource)]() mutable { r.reset(); });
+        }
     }
 
     /// Get the swap chain (from window)
@@ -304,6 +311,9 @@ private:
 
     // Deferred deletion (fence-based, per frame slot)
     std::unique_ptr<DeletionQueue> deletionQueue_;
+
+    // Uploads recorded at the head of the next frame
+    UploadBatchPtr uploadBatch_;
 
     // Device destruction callback registration
     size_t deviceDestructionCallbackId_ = 0;

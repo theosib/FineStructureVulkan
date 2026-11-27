@@ -101,6 +101,7 @@ set(FINEVK_CORE_SOURCES
     src/device/buffer.cpp
     src/device/buffer_pool.cpp
     src/device/staging_pool.cpp
+    src/device/upload_batch.cpp
     src/device/image.cpp
     src/device/sampler.cpp
     src/device/command.cpp
@@ -144,6 +145,7 @@ set(FINEVK_CORE_HEADERS
     include/finevk/device/buffer.hpp
     include/finevk/device/buffer_pool.hpp
     include/finevk/device/staging_pool.hpp
+    include/finevk/device/upload_batch.hpp
     include/finevk/device/image.hpp
     include/finevk/device/sampler.hpp
     include/finevk/device/command.hpp

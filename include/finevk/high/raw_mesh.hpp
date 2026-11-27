@@ -4,6 +4,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include <functional>
 #include <vector>
 #include <memory>
 
@@ -16,6 +17,7 @@ class Buffer;
 class StagingPool;
 class DeletionQueue;
 class RenderSurface;
+class UploadBatch;
 
 // Forward declare for type aliases
 class RawMesh;
@@ -164,6 +166,28 @@ public:
         update(&surface, vertexData, vertexCount, indexData, indexCount, stagingPool);
     }
 
+    /**
+     * @brief Update mesh data through an upload batch
+     *
+     * As above, but the copies are staged in the batch and recorded at the
+     * head of the next frame instead of submitted and waited on here. Call
+     * between frames, not while one is being recorded. Buffers outgrown are
+     * retired through the batch.
+     */
+    void update(UploadBatch* batch,
+                const void* vertexData, size_t vertexCount,
+                const void* indexData, size_t indexCount);
+    void update(UploadBatch& batch,
+                const void* vertexData, size_t vertexCount,
+                const void* indexData, size_t indexCount) {
+        update(&batch, vertexData, vertexCount, indexData, indexCount);
+    }
+    void update(const UploadBatchPtr& batch,
+                const void* vertexData, size_t vertexCount,
+                const void* indexData, size_t indexCount) {
+        update(batch.get(), vertexData, vertexCount, indexData, indexCount);
+    }
+
     /// Destructor
     ~RawMesh() = default;
 
@@ -183,6 +207,14 @@ private:
                        const void* vertexData, VkDeviceSize vertexBytes,
                        const void* indexData, VkDeviceSize indexBytes,
                        StagingPool* stagingPool);
+    void uploadBuffers(UploadBatch* batch,
+                       const void* vertexData, VkDeviceSize vertexBytes,
+                       const void* indexData, VkDeviceSize indexBytes);
+
+    // Grow either buffer that's too small for the bytes given, handing the
+    // old one to retireOld (or destroying it, if retireOld is empty)
+    void reserveBytes(VkDeviceSize vertexBytes, VkDeviceSize indexBytes,
+                      const std::function<void(BufferPtr)>& retireOld);
 
     LogicalDevice* device_ = nullptr;
     BufferPtr vertexBuffer_;
@@ -276,7 +308,23 @@ public:
         return build(commandPool.get(), stagingPool.get());
     }
 
+    /**
+     * @brief Build, with the upload staged in a batch
+     *
+     * The buffers are made now; their contents arrive at the head of the next
+     * frame the batch is recorded into. Call between frames, not while one is
+     * being recorded. The mesh must outlive that frame: retire it through the
+     * batch (or the RenderSurface's deferDelete), not by destroying it.
+     */
+    RawMeshPtr build(UploadBatch* batch);
+    RawMeshPtr build(UploadBatch& batch) { return build(&batch); }
+    RawMeshPtr build(const UploadBatchPtr& batch) { return build(batch.get()); }
+
 private:
+    // The mesh with its buffers made but nothing uploaded
+    RawMeshPtr make();
+    VkDeviceSize indexBytes() const;
+
     LogicalDevice* device_;
     VkVertexInputBindingDescription bindingDesc_{};
     std::vector<VkVertexInputAttributeDescription> attrDescs_;

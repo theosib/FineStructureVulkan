@@ -49,6 +49,13 @@ add_executable(test_readback
 target_link_libraries(test_readback PRIVATE finevk-core)
 add_test(NAME test_readback COMMAND test_readback)
 
+# UploadBatch - headless, copies staged between frames and recorded into one command buffer
+add_executable(test_upload_batch
+    test_upload_batch.cpp
+)
+target_link_libraries(test_upload_batch PRIVATE finevk-core)
+add_test(NAME test_upload_batch COMMAND test_upload_batch)
+
 # Phase R1.2 test - Header self-containment, anisotropyEnabled, handle overloads, RawMesh StagingPool & DeletionQueue
 add_executable(test_r1_2
     test_r1_2.cpp

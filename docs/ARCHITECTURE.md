@@ -477,6 +477,7 @@ Builder& indices(const uint32_t* data, size_t count);
 - [x] **RawMesh class** - Custom vertex formats with bulk upload and in-place update
 - [x] **BufferPool** - Sub-allocation from large blocks for reduced allocation overhead
 - [x] **StagingPool** - Reusable staging buffers with fence-based reclamation
+- [x] **UploadBatch** - Buffer copies recorded at the head of the next frame, staging reclaimed per frame slot
 - [x] **Camera** - With double-precision position support for large worlds
 - [x] **GraphicsPipeline conveniences** - Path-based shader loading, `vertexInput<T>()`, `cullBack()`/`cullFront()`/`cullNone()`
 
@@ -512,6 +513,7 @@ Builder& indices(const uint32_t* data, size_t count);
 | Buffer | `device/buffer.hpp` | `device/buffer.cpp` |
 | BufferPool | `device/buffer_pool.hpp` | `device/buffer_pool.cpp` |
 | StagingPool | `device/staging_pool.hpp` | `device/staging_pool.cpp` |
+| UploadBatch | `device/upload_batch.hpp` | `device/upload_batch.cpp` |
 | Image | `device/image.hpp` | `device/image.cpp` |
 | Texture | `high/texture.hpp` | `high/texture.cpp` |
 | Mesh | `high/mesh.hpp` | `high/mesh.cpp` |

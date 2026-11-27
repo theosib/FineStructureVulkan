@@ -12,6 +12,7 @@ namespace finevk {
 class LogicalDevice;
 class RenderPass;
 class CommandPool;
+class UploadBatch;
 
 /**
  * @brief Abstract interface for render surfaces
@@ -66,6 +67,17 @@ public:
 
     /// Get current frame index (0 to framesInFlight-1)
     virtual uint32_t currentFrame() const = 0;
+
+    /**
+     * @brief Uploads recorded at the head of the next frame, if this surface has them
+     *
+     * Stage buffer copies here (e.g. RawMesh::Builder::build(UploadBatch*))
+     * instead of submitting and waiting on each one. Null means the surface
+     * doesn't batch: upload through commandPool() instead. While copies are
+     * pending, deferDelete holds deletions until the frame that records them
+     * is done, so a buffer can't go before its copy.
+     */
+    virtual UploadBatch* uploadBatch() const { return nullptr; }
 
     // =========================================================================
     // Deferred Deletion

@@ -7,6 +7,7 @@
 #include "finevk/device/image.hpp"
 #include "finevk/device/sampler.hpp"
 #include "finevk/device/command.hpp"
+#include "finevk/device/upload_batch.hpp"
 #include "finevk/rendering/swapchain.hpp"
 #include "finevk/rendering/renderpass.hpp"
 #include "finevk/rendering/render_target.hpp"
@@ -84,15 +85,20 @@ std::unique_ptr<SimpleRenderer> SimpleRenderer::create(
             renderer->commandPool_->allocate());
     }
     renderer->deletionQueue_ = std::make_unique<DeletionQueue>(framesInFlight);
+    renderer->uploadBatch_ = UploadBatch::create(window->device(), framesInFlight);
 
     // Register for device destruction notification so we can clean up
     // our resources before the device is destroyed
     renderer->deviceDestructionCallbackId_ = window->device()->onDestruction(
         [r = renderer.get()](LogicalDevice*) {
             // Flush deferred deletions before releasing device resources
+            if (r->uploadBatch_) {
+                r->uploadBatch_->clear();
+            }
             if (r->deletionQueue_) {
                 r->deletionQueue_->flushAll();
             }
+            r->uploadBatch_.reset();
             // Clean up all device-dependent resources
             r->commandBuffers_.clear();
             r->commandPool_ = nullptr;
@@ -181,7 +187,11 @@ FrameBeginResult SimpleRenderer::beginFrame(bool skipFenceWait) {
     auto frameOpt = window_->beginFrame(skipFenceWait);
 
     if (!frameOpt) {
-        // Window is minimized or resize in progress
+        // Window is minimized or resize in progress. No frame will record the
+        // staged uploads, so they go now rather than pile up.
+        if (uploadBatch_ && !uploadBatch_->empty()) {
+            uploadBatch_->submitNow(commandPool_);
+        }
         result.resized = true;
         return result;
     }
@@ -195,6 +205,9 @@ FrameBeginResult SimpleRenderer::beginFrame(bool skipFenceWait) {
     if (deletionQueue_) {
         deletionQueue_->beginFrame(currentFrameInfo_->frameIndex);
     }
+    if (uploadBatch_) {
+        uploadBatch_->reclaim(currentFrameInfo_->frameIndex);
+    }
 
     // Check if we need to recreate our resources (the swap chain changed)
     if (renderTarget_ && renderTarget_->isStale()) {
@@ -205,6 +218,11 @@ FrameBeginResult SimpleRenderer::beginFrame(bool skipFenceWait) {
     auto& cmd = *commandBuffers_[currentFrameInfo_->frameIndex];
     cmd.reset();
     cmd.begin();
+
+    // Uploads staged since the last frame land before anything draws
+    if (uploadBatch_) {
+        uploadBatch_->record(cmd, currentFrameInfo_->frameIndex);
+    }
 
     result.success = true;
     result.imageIndex = currentImageIndex_;
@@ -292,7 +310,11 @@ void SimpleRenderer::waitIdle() {
 // ============================================================================
 
 void SimpleRenderer::deferDelete(std::function<void()> deleter) {
-    if (deletionQueue_) {
+    // A pending copy may write to what's being deleted: hold it until the
+    // frame that records the copy is done
+    if (uploadBatch_ && !uploadBatch_->empty()) {
+        uploadBatch_->retire(std::move(deleter));
+    } else if (deletionQueue_) {
         deletionQueue_->push(std::move(deleter));
     }
 }
@@ -337,6 +359,9 @@ SimpleRenderer::~SimpleRenderer() {
         dev->waitIdle();
     }
     // Flush all pending deferred deletions (GPU is idle now)
+    if (uploadBatch_) {
+        uploadBatch_->clear();
+    }
     if (deletionQueue_) {
         deletionQueue_->flushAll();
     }

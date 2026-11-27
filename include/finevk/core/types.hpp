@@ -38,6 +38,7 @@ class Material;
 class RawMesh;
 class BufferPool;
 class StagingPool;
+class UploadBatch;
 class Overlay2D;
 
 // Smart pointer typedefs for ownership
@@ -72,6 +73,7 @@ using TexturePtr = std::unique_ptr<Texture>;
 using RawMeshPtr = std::unique_ptr<RawMesh>;
 using BufferPoolPtr = std::unique_ptr<BufferPool>;
 using StagingPoolPtr = std::unique_ptr<StagingPool>;
+using UploadBatchPtr = std::unique_ptr<UploadBatch>;
 using Overlay2DPtr = std::unique_ptr<Overlay2D>;
 
 // Shared pointer typedefs for shared resources
